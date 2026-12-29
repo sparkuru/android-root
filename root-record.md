@@ -1,216 +1,483 @@
 # Android Root Record
 
-**请留意：本文旨在进行 Android 设备逆向攻防学习和交流，需要使用 root 权限进行部署和攻击。所涉及的设备为本人自行购入并使用。请读者在下载任何非法软件后的 24 小时内将其删除，对于由本文可能引起的任何后果，概不负责。本人强烈建议读者不要尝试获取和使用本文中的技术。**
+记录 Android 设备 root 过程，设备 Redmi Note 11T pro+，本文提供 Magisk 方案
 
-记录 Android 设备 root 过程，设备 Redmi Note 11T pro+，本文提供 Magisk 方案~~和 kernelSU 两种方案~~
-
-> 目前的国产手机搭载的系统，即便是很接近类原生，但是都会有某程度上的本地化定制。换言之，解锁 BL 之后可以尝试刷系统，目前国产对解 BL 比较友好的品牌：一加、联想、摩托罗拉、小米；如果不在乎相机性能的话，你可以先物色一些机型，然后到 XDA 看看该机型的支持的 ROM 、Recovery ，或者直接去一些知名的 ROM 官方：Lineage OS 、PixelExperience 、PixelOS
+> [!IMPORTANT]
+> 2026-12-28 补记, 下面按当时折腾的过程留着. 已经有 Magisk, 只想看现在装什么, 直接跳到 [一加 Ace 6T](./readme.md#一加-ace-6t)
 >
-> **总结一下**：解 BL、刷 root、刷第三方 ROM、刷第三方 Recovery、刷机之后相机会不太好使（厂商调教过），但是可以试试装 Google Camera、如果不玩需要「 Play 游戏」支持的游戏，可以考虑放弃 Google 框架，转投 microG
+> 前面修补 `boot.img` 用的是 Redmi Note 11T Pro+, 后面 [从 TWRP 提取 init_boot](#extract-boot-manually) 用的是一加 Ace 3 定制机. 两段是不同设备的记录, 不要接着往下刷
+
+- Redmi Note 11T Pro+：[小米解锁](#小米解锁) → [Magisk 修补 boot](#magisk) → [恢复原厂 boot](#magisk-uninstall)
+- 一加 Ace 3 定制机：[直接提取失败](#直接提取失败) → [用 TWRP 备份](#用-twrp-备份) → [提取并修补 init_boot](#提取并修补-init_boot)
+- 其他：[装完模块开不了机](#装完模块开不了机) · [解包 payload.bin](#extract-boot-by-tool) · [分区备份](#backup) · [恢复官方 recovery](#restore-official-recovery)
 
 ## root
 
-**无论是选择 Magisk 还是 KernelSU，都需要先解 BootLoader**；20240127更新国内厂商解锁现状，[参考](https://github.com/KHwang9883/MobileModels/blob/master/misc/bootloader-kernel-source.md)：
+当时想折腾的东西大致有这几样：解 BL、刷 root、刷第三方 ROM、刷第三方 Recovery
 
--   小米（红米）：支持解锁，但需要通过地狱级难度的答题测试，解锁 ROOT 保修；
--   OPPO（真我 realme）：部分机型支持解锁，需要申请，名额有限。要求机型上市时间必须超过 3 个月，同时需要 OPPO 官方开放该机型的深度测试。支持解锁 ROOT 保修，前提是设备可以正常回锁；
--   一加：支持解锁，不需答题申请，方式简单。解锁 ROOT 保修；
--   vivo（含 iQOO）：不支持解锁；
--   华为、荣耀：不支持解锁；
--   魅族：不支持解锁，但官方开放不完整 ROOT ，可以替换为 Magisk；
--   中兴（努比亚、红魔）：不支持解锁；
--   三星：支持解锁，方式简单，但是有 KNOX 物理熔断机制，解锁之后无法恢复；
--   索尼：大部分支持解锁，但是需要申请获取解锁码，部分机型解锁后有功能缺失；
--   联想（摩托罗拉、拯救者）：支持解锁，方式简单
+国产系统多少都有些本地化定制。选机时我会先去 XDA 看看这台机器有哪些 ROM 和 Recovery，也可以直接去 LineageOS、PixelExperience、PixelOS 看看
+
+- 刷了第三方 ROM，相机可能没原厂调教得好，可以试试 Google Camera
+- 如果不玩需要「Play 游戏」支持的游戏，可以考虑放弃 Google 框架，转投 microG
 
 ### BootLoader
 
-手机在启动时需要引导程序（以下称为 `boot.img`，请注意，新的 A/B 分区的系统使用的是 `init_boot.img`，如果你不确定自己使用的是 boot 还是 init_boot，去网上查），手机在出厂时，为了保证手机安全（增加被他人非法破解的成本），会对 bootloader 进行上锁，其作用就是确保手机在启动时引导的是官方的 `boot.img`；目前的 root 方案主要为 magisk 和 kernelSU 两种；
+**无论是选择 Magisk 还是 KernelSU，都需要先解 BootLoader**
 
--   在 magisk 中，其操作是魔改 `boot.img` 变成 `boot-magisk-patch.img`（主要实现的方式可以理解为：先启动 Linux init，再启动 magisk，最后启动 system，整个操作过程相当于中间人实现，这也就能解释为什么只要在 fastboot 下重新刷回官方 boot 就能安全去掉 root 权限了，即插即用），然后让 bootloader 在启动时装载 `boot-magisk-patch.img`，由于引导程序都被修改了，意味着可以在系统中增加 su 来使用 root 权限，也就实现了 Android 设备的 root（**基于用户空间**）
--   在 KernelSU 中，其基本逻辑为替换操作系统的内核，其操作也是先修改 `boot.img` 为 `boot-kernelsu-patch.img` 并引导启动，然后使用工具将官方的 kernel 修改成 KernelSU 提供的魔改过的 kernel，由于是 **基于内核空间** 进行操作，往往拥有更高的权限
+#### 20240127 各厂商解锁情况
 
-可以发现，以上两种方案都需要先解锁 BootLoader，因此想要进行 Android 设备的 root，首先确保自己的设备能够解锁 BootLoader，小米设备（2024 年以前）解锁方法如下：
+当时我会优先看一加、联想、摩托罗拉和小米。下面是当时的记录，[参考](https://github.com/KHwang9883/MobileModels/blob/master/misc/bootloader-kernel-source.md)
 
-1.   下载 [解锁工具](https://www.miui.com/unlock/index.html)，连接手机，按照要求操作
-2.   等待 7 天后，顺利进行解锁，**由于解锁会清除手机数据，记得备份重要数据（第三方软件）：通讯录，短信，各种视频图片等**
-3.   下载安卓调试工具，[SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools?hl=zh-cn)，解压备用（文件路径不能含有中文名）
+| 厂商 | 当时的解锁情况 |
+| --- | --- |
+| 小米 (红米) | 支持解锁，但需要通过地狱级难度的答题测试，解锁 ROOT 保修 |
+| OPPO (真我 realme) | 部分机型支持解锁，需要申请，名额有限。要求机型上市时间必须超过 3 个月，同时需要 OPPO 官方开放该机型的深度测试。支持解锁 ROOT 保修，前提是设备可以正常回锁 |
+| 一加 | 支持解锁，不需答题申请，方式简单。解锁 ROOT 保修 |
+| vivo (含 iQOO) | 不支持解锁 |
+| 华为、荣耀 | 不支持解锁 |
+| 魅族 | 不支持解锁，但官方开放不完整 ROOT ，可以替换为 Magisk |
+| 中兴 (努比亚、红魔) | 不支持解锁 |
+| 三星 | 支持解锁，方式简单，但是有 KNOX 物理熔断机制，解锁之后无法恢复 |
+| 索尼 | 大部分支持解锁，但是需要申请获取解锁码，部分机型解锁后有功能缺失 |
+| 联想 (摩托罗拉、拯救者) | 支持解锁，方式简单 |
 
-在 2024 年以后，官方的解锁条件变成 **答题 + 社区签到**，难度较高，因此建议采用其他还提供 bl 解锁的厂商进行 root 实践，例如联想、一加、索尼等
+#### Magisk 和 KernelSU
+
+手机出厂时一般会锁上 BootLoader，限制启动时能加载的镜像。下面是我当时对两种 root 方案的理解
+
+- **Magisk，用户空间**。以这台 Redmi 为例，修补 `boot.img` 得到 `boot-magisk-patch.img`，让 Magisk 参与系统启动，之后就能通过 `su` 使用 root 权限。也就能解释为什么刷回对应的原厂 boot 就能去掉 root，即插即用
+- **KernelSU，内核空间**。当时看的方案是替换内核，修改 `boot.img` 得到 `boot-kernelsu-patch.img`，再引导启动
+
+> [!NOTE]
+> 先查清楚自己的机型要修补哪个镜像。后面的一加 Ace 3 用的是 `init_boot.img`，两台机器的操作分开看
+
+#### 小米解锁
+
+下面是 2024 年以前的做法
+
+> [!WARNING]
+> 解锁会清除手机数据，先备份第三方软件里的数据、通讯录、短信、视频和照片
+
+1. 下载 [解锁工具](https://www.miui.com/unlock/index.html)，连接手机，按照要求操作
+2. 当时等了 7 天，顺利解锁
+3. 下载 [SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools?hl=zh-cn)，解压备用，路径尽量别带中文
+
+2024 年以后，解锁条件变成了 **答题 + 社区签到**，难度较高。当时也考虑过其他还提供 BL 解锁的厂商，例如联想、一加、索尼
 
 ### tee
 
-安卓设备的 TEE（Trusted Execution Environment，可信执行环境）是一种安全执行环境，通常由硬件和软件组成，用于保护敏感数据和执行安全操作。TEE 提供了一个与主操作系统隔离的环境，即在设备的处理器中创建一个安全的执行环境，独立于主操作系统，这个环境被设计成难以被恶意软件或攻击者访问，从而保护其中存储的敏感信息。
+TEE (Trusted Execution Environment，可信执行环境) 和主操作系统隔离，用来保护敏感数据、执行安全操作
 
-指纹支付通常依赖于设备中储存的生物特征信息，例如用户的指纹模板。这些信息需要得到高度的保护，以防止未经授权的访问。TEE 提供了一个安全的执行环境，可以存储和处理这些生物特征信息，同时避免主操作系统或其他应用程序的干扰。
+拿指纹支付举例，指纹模板这类生物特征信息可以在 TEE 中存储和处理，避免主操作系统或其他应用直接访问
 
-**目前除了小米手机解锁后 TEE 不会出问题，其他品牌都会出问题。**一加解锁后 TEE 必掉，TEE 处于 **"假死"** 状态，即 TEE 检测到解锁后主动拒绝工作，导致例如微信的指纹支付模块直接失效。目前比较流行的操作是，利用软件自动为设备自动输入支付密码，**这种行为其实有风险，需要机主自行决断**。
+当时我对比小米和一加，最关心的是解锁后还能不能用微信指纹支付。那时把一加解锁后指纹支付失效的现象叫作 TEE「假死」
+
+> [!WARNING]
+> 有些软件是通过自动输入支付密码来实现类似的体验，这种行为其实有风险，需要机主自行决断
 
 ### Magisk
 
->   获取 root
+#### 准备原厂 boot.img
 
-1. pc 连接手机
+电脑连上手机，这里用的是 Redmi Note 11T Pro+
 
-2. **备份手机的 boot.img**：在 **设置 - 关于手机 - 全部信息 - MIUI 版本**，找到对应的 rom 版本，例如 `13.2.2.0(TLOEUXM)`，就到 [这里](https://xiaomirom.com/series/) 找到对应手机的对应版本 `13.2.2.0(TLOEUXM)` 下载完整 rom，得到 tgz 文件，一般需要解压两次，然后在 `images` 目录下找到 `boot.img` 文件；或者看文末的 boot 提取方法，尝试提取手机的 boot
+1. 在 `设置 - 关于手机 - 全部信息 - MIUI 版本` 看 ROM 版本，我这台是 `13.2.2.0(TLOEUXM)`
+2. 到 [这里](https://xiaomirom.com/series/) 找对应机型和版本的完整 ROM，下载 `tgz`，一般要解压两次
+3. 备份 `images` 下的 `boot.img`，再复制一份到手机的 `Download` 目录
 
-3. 将 `boot.img` 复制到手机内存中任意位置，这里以 `Download` 文件夹为例
+如果拿到的是 `payload.bin`，看 [用工具提取](#extract-boot-by-tool)。找不到对应 ROM 的情况，后面记了一次 [一加 Ace 3 的尝试](#extract-boot-manually)
 
-4. 下载最新的 release.apk，然后在手机上安装 `magisk.apk`
+#### 修补镜像
 
-5. 在手机上 **打开 magisk - Magisk 安装 - 选择并修补一个文件 - 找到刚才的 boot.img - 开始**，修补完成后，会在相同目录下生成一个 `magisk_patched-26400_xxxxx.img`
+在手机上安装 Magisk 的 release APK，打开 `Magisk - 安装 - 选择并修补一个文件`，选刚才的 `boot.img`，点开始
 
-6. 在 pc 上将以上 `boot.img` 和 `magisk_patched-26400_xxxxx.img` 文件放到 platform-tools 同目录下，最终目录拓扑如下
+修补完成后，同目录下会多一个 `magisk_patched-26400_xxxxx.img`。把原厂镜像和修补好的镜像都放到电脑的 `platform-tools` 目录下
 
-   ```bash
-   .
-   |-- ...
-   |-- adb.exe
-   |-- boot.img
-   |-- fastboot.exe
-   |-- magisk_patched-26400_xxxxx.img
-   |-- ...
-   `-- sqlite3.exe
-   ```
+```text
+.
+|-- ...
+|-- adb.exe
+|-- boot.img
+|-- fastboot.exe
+|-- magisk_patched-26400_xxxxx.img
+|-- ...
+`-- sqlite3.exe
+```
 
-7. 在 platform-tools 目录下打开终端；
+#### 确认设备和解锁状态
 
-   1.   输入 `.\adb.exe reboot bootloader`，此时手机会自动重启并进入 fastboot 模式
-   2.   输入 `.\fastboot.exe devices` 可以发现识别到了设备
-   3.   输入 `.\fastboot.exe oem lks` 可以查看联发科设备的解锁状态（0 表示解锁，1 表示未解锁）；高通是 `.\fastboot.exe oem device-info`（Device unlocked：true 表示解锁，false 表示未解锁）
-   4.   输入 `.\fastboot.exe flash boot magisk_patched-26400_xxxxx.img` 开始刷写替换的 boot，出现两个 OKAY 即可完成
-   5.   输入 `.\fastboot.exe reboot` 重启设备
+在 `platform-tools` 目录下打开终端，重启到 fastboot，确认能看到设备
 
-8. 手机重启后，打开 Magisk，提示需要安装环境并重启，确定后设备自动重启，至此获取 root 完成
+```powershell
+.\adb.exe reboot bootloader
+.\fastboot.exe devices
+```
 
->   一些优化，以下是默认已经完成了通过 magisk 获取了 root
+当时记的两种查询方式，按设备选
 
-1. Magisk Delta（即 Magisk Canary，26404），下载 app-release.apk 并安装到手机；进入 Magisk Delta，修复环境即可，**后续全部 magisk 操作交给这个新的红色狐狸面具**
+| 设备 | 命令 | 已解锁 | 未解锁 |
+| --- | --- | --- | --- |
+| 联发科 | `.\fastboot.exe oem lks` | `0` | `1` |
+| 高通 | `.\fastboot.exe oem device-info` | `Device unlocked: true` | `Device unlocked: false` |
 
-2. 有的软件会尝试检测本机有没有 root 然后拒绝服务（例如金融、银行 app 类），因此需要隐藏 root；在 magisk 应用中，**右上角齿轮 - 隐藏 Magisk 应用 - 一路确定和创建快捷方式**，然后 **开启 zygisk 勾选框 - 遵守排除列表 - 配置排除列表 - 将想要排除掉的 app 勾选上（注意应用可以下拉全部选完）**，建议在下面安装了 shamiko 后采取白名单模式（只给 LSPosed、ES explorer 等应用获取 root 尝试）
+#### 刷入 boot
 
-   检测 google play 完整性：**google play store - 头像 - 设置 - 关于 - 连续点击 play store 版本直到进入开发者模式 - 常规 - 开发者选项 - 检查完整性**，主要观察返回的对话框中的 labels 属性：
+这里刷的是 Redmi 的 `boot` 分区，文件名换成自己刚修补出来的那个
 
-   1.   包含 `MEETS_DEVICE_INTEGRITY` 表示一般性正常状态。应用正在由 Google Play 服务提供支持的 Android 设备上运行。设备通过了系统完整性检查，并且满足 Android 兼容性要求。
-   2.   包含 `MEETS_STRONG_INTEGRITY` 表示应用正在由 Google Play 服务提供支持且具有强有力的系统完整性保证（如由硬件提供支持的启动完整性保证）的 Android 设备上运行。设备通过了系统完整性检查，并且满足 Android 兼容性要求。
-   3.   仅含有 `MEETS_BASIC_INTEGRITY` 表明应用正在通过了基本系统完整性检查的设备上运行。设备不满足 Android 兼容性要求，未被批准运行 Google Play 服务。例如，设备可能正在运行无法识别的 Android 版本、有已解锁的引导加载程序，或者没有经过制造商的认证。
+```powershell
+.\fastboot.exe flash boot magisk_patched-26400_xxxxx.img
+```
 
-3. 使用 adb 工具，输入 `.\adb.exe shell`，然后输入 `su`，如果出现了 permission denied，就到 magisk 里看超级用户列表，为 `[SharedUID] Shell` 添加运行 root 权限，**方便后续 adb 救砖**
+当时看到两个 `OKAY`，刷写完成，再重启
 
-4. MRepo，可以从中下载各类模块，模块管理工具
+```powershell
+.\fastboot.exe reboot
+```
 
-5. Shamiko，提供更好的 root 授权服务；zip 文件复制到手机，在 Magisk 的 **模块 - 从本地安装 - 选择 zip 文件 - 安装 - 重启手机**
+#### 验证
 
-6. LSPosed，用于魔改系统，zip 文件安装方式同上
+手机开机后打开 Magisk，当时提示需要安装环境并重启。点确定，等手机自动重启后再打开 Magisk，确认安装状态
 
->   如果刷模块导致各种问题（例如界面崩溃无法点开 app、无法开机），以下是几种解决方案
+### 以前的模块配置
 
--   如果能直接打开 magisk 对模块进行管理，则直接删除掉对应的模块即可
--   如果无法开机，但是还能进入 fastboot 模式
-    1.   进入 fastboot 模式
-    2.   在同目录下另起一个终端，输入 `.\adb.exe wait-for-device shell "magisk --remove-modules"`，目的是下次手机重启那一刻，就通过 adb 让 magisk 卸载所有 modules
-    3.   保持之前那个终端不关闭的情况下，另一终端 `.\fastboot.exe reboot`
-    4.   然后排查 modules
--   如果无法有效打开 magisk 界面，例如 launcher 一直崩溃（一般是因为修改了动画，字体等导致 launcher 不兼容），但是能进入系统
-    1.   首先尝试按照上文刷回 `boot.img`
-    2.   正常开机后，手机打开 magisk 应用界面，终端输入 `.\adb.exe shell "dumpsys window | grep mCurrentFocus"`，目的是获取 magisk 应用的启动名，例如 magisk 返回了 `mCurrentFocus=Window{966f077 u0 com.topjohnwu.magisk/com.topjohnwu.magisk.ui.MainActivity}`，则应用的启动名称就是 `com.topjohnwu.magisk/com.topjohnwu.magisk.ui.MainActivity`
-    3.   此时可以先退回手机桌面，然后终端尝试输入 `.\adb.exe shell "am start -n com.topjohnwu.magisk/com.topjohnwu.magisk.ui.MainActivity"`，发现手机打开了 magisk 应用
-    4.   再刷入 `magisk.img`，正常开机，由于 launcher 一直崩溃，直接在 adb 中用上文的命令打开 magisk 就能管理模块了
--   如果可以直接进入 `.\adb.exe shell` 并且通过 `su` 指令可以进入 root 模式，直接以 root 身份进入 `/data/adb/modules` 目录，删除相应模块即可
--   TWRP Recovery 模式（前提是需要手机型号有适配的 twrp 工具，而 note 11tpro 正好没有，下文的 oneplus ace 3 有）
-    1.   在 twrp.me 中下载与手机型号对应的 twrp.img 到 pc 上，这里以放到和 adb.exe 同目录为例
-    2.   使手机进入 fastboot 模式，主要有以下两种方式
-         1.   使用 adb：`.\adb.exe reboot bootloader`
-         2.   手机完全关机，按住 **电源按钮** 和 **音量 down 按钮**，不同机子可能不同，具体去查自己机子的进入方式
-    3.   输入 `fastboot flash recovery .\twrp.img` 将 recovery 分区修改成 twrp 分区；**如果是已经拥有了 root 权限**，也可以直接通过：先通过 `.\adb.exe push twrp.img /sdcard/twrp.img`，然后通过 `.\adb.exe shell` 进入系统手动装载：`su`、`dd if=/sdcard/twrp.img of=/dev/block/bootdevice/by-name/FOTAKernel`
-    4.   进入 recovery 模式以启用 twrp，有以下两种方法
-         1.   **通过手机直接进入 recovery 模式**，例如同时按住 **音量 up** 和 **音量 down**
-         2.   输入 `.\fastboot boot twrp.img` 进入 recovery 模式
-    5.   在 twrp 界面中，**高级 - 文件管理 - 进入 /data/adb/modules 文件夹**，排查删除出问题的模块，例如`rm miuiflash`
+> 下面的 Magisk Delta、内置 Zygisk、MRepo 和 Shamiko 是以前的搭配. 现在用 [Magisk + Zygisk Next + Vector](./readme.md#一加-ace-6t), 各模块的去留写在 [模块与工具](./readme.md#框架与模块与工具)
 
-其实根据上述几种方法，**其核心无非就是要删除出问题的模块**，最优先是直接通过 magisk 删除模块，其次是在 adb 模式下删除模块，最后才是通过第三方引导的方式删除模块，读者可以通过这种思路来排查救砖
+#### 当时装了什么
 
-在前文的优化中，提到了一个将 `[SharedUID] Shell` 允许获取 root 的步骤，其原因是 magisk 在隐藏 root 并通过 Shamiko 开启白名单模式下，会自动拒绝所有不在白名单下的应用获取 root，而 shell 就是 `.\adb.exe shell` 执行时使用的用户，此时输入 `su` 自然会被 permission denied，这也就是提前为其添加 root 权限的原因
+- Magisk Delta，当时记的版本号是 `26404`。下载 `app-release.apk`，安装后修复环境，后续操作就交给这个新的红色狐狸面具
+- MRepo，用来下载、管理模块
+- Shamiko，当时用的白名单模式
+- LSPosed，用于魔改系统
+
+后两个把 zip 复制到手机，在 `Magisk - 模块 - 从本地安装` 里选 zip，装完重启
+
+#### 以前的排除列表和授权
+
+当时有些金融、银行类 App 检测到 root 会拒绝服务。那版 Magisk 的菜单记在这里
+
+- `右上角齿轮 - 隐藏 Magisk 应用`，一路确定并创建快捷方式
+- `开启 Zygisk - 遵守排除列表 - 配置排除列表`，应用展开后还可以选具体进程
+
+当时只给 LSPosed、ES Explorer 等应用留了 root 权限，还单独给 `[SharedUID] Shell` 留了一份，方便后面用 adb 救砖
+
+电脑上进入手机的 shell
+
+```powershell
+.\adb.exe shell
+```
+
+再在手机的 shell 里执行 `su`。如果提示 `Permission denied`，先检查 Magisk 超级用户列表里的 `[SharedUID] Shell`。当时开了 Shamiko 白名单，没放行 shell 就会卡在这里
+
+#### 当时怎么检查 Google Play 完整性
+
+1. `Play 商店 - 头像 - 设置 - 关于`，连续点 Play 商店版本，进入开发者模式
+2. `常规 - 开发者选项 - 检查完整性`，看弹窗里的 `labels`
+
+| 当时看的标签 | 当时的理解 |
+| --- | --- |
+| `MEETS_DEVICE_INTEGRITY` | 设备通过完整性检查，满足 Android 兼容性要求 |
+| `MEETS_STRONG_INTEGRITY` | 额外提供较强的安全保证，例如硬件支持的启动完整性证明 |
+| 只有 `MEETS_BASIC_INTEGRITY` | 通过基本检查，可能运行了无法识别的系统、解锁了引导加载程序，或者设备未经认证 |
+
+### 装完模块开不了机
+
+先分清是进不了系统，还是进了系统但模块没加载。下面这些是不同情况下的处理办法，能直接删掉出问题的模块，就不用一路折腾到 TWRP
+
+#### 进了系统但模块没加载
+
+2026-12-28 补记，一加 Ace 6T 上卸载旧救砖模块后，Magisk 日志里出现了 `readdir: : No such file or directory`，那次启动没执行 Zygisk Next 的 `post-fs-data.sh`。再重启一次，Vector 和指纹支付都加载了
+
+解锁后先别手动打开 Shizuku，在电脑上查一下。最后一条是 Zygisk Next 1.5.3 的查法，需要 adb shell 有 su 权限
+
+```sh
+adb shell pidof shizuku_server
+adb shell settings get secure enabled_accessibility_services
+adb shell "su -c '/data/adb/modules/zygisksu/bin/zygiskd status'"
+```
+
+- Shizuku：第一条有 PID，服务就在跑。那次确认了 ColorOS 里的 `Auto launch` 允许 Shizuku 自启动，没改 Thanox
+- GKD：第二条找 `li.songe.gkd`。勾了无障碍之后，规则有没有生效还得看触发记录
+- Vector：第三条看 `modules64` 里有没有 `zygisk_vector`，那次 `modules_with_issue` 是 `0`
+
+#### 能打开 Magisk
+
+直接去模块页找到出问题的模块，删除即可
+
+#### 能进系统，Launcher 一直崩溃
+
+改了动画、字体等，Launcher 不兼容，点不开 Magisk。当时的思路是记住 Magisk 的启动名，绕过桌面直接打开它
+
+1. 先 [刷回原厂 boot](#magisk-uninstall)，正常开机后打开 Magisk，保持它在前台
+2. 在电脑上查当前窗口
+
+```powershell
+.\adb.exe shell "dumpsys window | grep mCurrentFocus"
+```
+
+当时的输出
+
+```text
+mCurrentFocus=Window{966f077 u0 com.topjohnwu.magisk/com.topjohnwu.magisk.ui.MainActivity}
+```
+
+退回桌面，取上面输出里的组件名，试一下能不能直接打开 Magisk
+
+```powershell
+.\adb.exe shell "am start -n com.topjohnwu.magisk/com.topjohnwu.magisk.ui.MainActivity"
+```
+
+确认能打开后，再刷入当时修补好的 `magisk.img`。这时即使 Launcher 还是崩溃，也能用上面那条命令打开 Magisk 管理模块
+
+#### adb shell 还能拿到 root
+
+通过 `.\adb.exe shell` 进入系统，执行 `su`。能拿到 root 的话，进入 `/data/adb/modules`，找到并删除出问题的模块
+
+#### 能进 fastboot，重启时还能连上 adb
+
+> [!WARNING]
+> 下面的命令会在 adb 连上手机时移除所有 Magisk 模块。只想移除单个模块的先看上面两种方法
+
+手机进入 fastboot 后，在电脑上开两个终端。第一个终端等 adb 连上
+
+```powershell
+.\adb.exe wait-for-device shell "magisk --remove-modules"
+```
+
+保持第一个终端开着，在第二个终端重启手机
+
+```powershell
+.\fastboot.exe reboot
+```
+
+等手机能正常启动，再逐个排查模块
+
+#### 有适配的 TWRP
+
+当时 Note 11T Pro 没找到适配的 TWRP，后面的一加 Ace 3 有。先去 [twrp.me](https://twrp.me/) 看有没有对应机型的镜像，下载到电脑，和 `adb.exe` 放在一起
+
+> [!WARNING]
+> 下面是以前记的几种机型相关的操作，尤其是 `recovery` 和 `FOTAKernel` 的分区名不能照搬。先确认自己的设备支持哪一种
+
+**进入 fastboot**。可以用 `.\adb.exe reboot bootloader`，也可以关机后按住电源键和音量下键，具体组合看机型
+
+**进入 TWRP**。当时记了两种方式
+
+- 临时引导用 `.\fastboot boot twrp.img`
+- 有独立 recovery 分区的机型，当时用的是 `fastboot flash recovery .\twrp.img`，然后用机型对应的按键进入 recovery，例如同时按住音量上、下键
+
+另有一条已 root 设备的旧记录：先用 `.\adb.exe push twrp.img /sdcard/twrp.img` 传镜像，再从 `.\adb.exe shell` 进入系统，执行 `su` 后写入 `dd if=/sdcard/twrp.img of=/dev/block/bootdevice/by-name/FOTAKernel`
+
+**排查模块**。在 TWRP 里打开 `高级 - 文件管理 - /data/adb/modules`，找到出问题的模块。当时记的例子是 `miuiflash`
 
 ### magisk uninstall
 
-由于 magisk 的原理就是修改启动引导由原来的 `boot.img` 为 `magisk.img`，因此只需要逆着将 `magisk.img` 修改为 `boot.img` 就可以恢复了
+> 下面只适用于当时修补了 `boot` 的情况. 恢复前先核对当时改的是哪个分区, 原厂镜像也要和当前系统版本对应, 参考 [Magisk 安装说明](https://topjohnwu.github.io/Magisk/install.html)
 
-1.   连接 pc 和手机，进入 platform-tools 目录并打开终端
-2.   输入 `.\adb.exe reboot bootloader`，令手机进入 bootloader 模式
-3.   找到之前备份的 `boot.img`，刷入原生 boot：`.\fastboot.exe flash boot '.\boot.img'`
-4.   重启 `.\fastboot.exe reboot`，此时系统复原到刷入 magisk 之前的情况
+连接电脑和手机，在 `platform-tools` 目录下打开终端，重启到 fastboot
 
-### ~~KernelSU~~
+```powershell
+.\adb.exe reboot bootloader
+```
 
-~~目前 KernelSU 的生态还不够完善，很多好用的模组都是基于 LSPosed 进行开发，可以等到将来可以和 magisk 不分伯仲了再切换成 KernelSU 也不迟~~
+确认备份的是对应版本的原厂 `boot.img`，刷回去
+
+```powershell
+.\fastboot.exe flash boot '.\boot.img'
+```
+
+确认刷写成功后执行 `.\fastboot.exe reboot`，恢复到当时刷入 Magisk 之前的状态
 
 ## others
 
 ### extract boot by tool
 
-现在一些 rom 下载下来是进行了加密的，将其放在一个 payload.bin 文件内，需要使用工具来解包：
+下载的 ROM 里如果只有 `payload.bin`，用 [payload-dumper-go](https://github.com/ssut/payload-dumper-go/releases) 解包。按需要选一条，输出目录是 `.\img`
 
-1.   提取所有文件：`.\payload-dumper-go.exe -o .\img .\payload.bin `
-2.   仅提取 boot.img 文件：`.\payload-dumper-go.exe -p boot -o .\img .\payload.bin`
-3.   仅提取 init_boot.img 文件：`.\payload-dumper-go.exe -p init_boot -o .\img .\payload.bin`
+| 要提取的内容 | 命令 |
+| --- | --- |
+| 所有分区 | `.\payload-dumper-go.exe -o .\img .\payload.bin` |
+| 只要 boot.img | `.\payload-dumper-go.exe -p boot -o .\img .\payload.bin` |
+| 只要 init_boot.img | `.\payload-dumper-go.exe -p init_boot -o .\img .\payload.bin` |
 
 ### extract boot manually
 
-由于一加系列的手机对于解锁十分开放（仅在 fastboot 下输入 `fastboot flashing unlock` 即可解锁；20251223 更新：目前出厂预装 ColorOS 16 的设备需要申请测试，无法再在不需要官方许可的前提下解锁），笔者弄了一台来体验，这里以一加 ace 3 定制机为例，因为手机目前（20240307）还未放出官方 rom 的资源，而本机使用的出厂系统是 `PJE110_14.0.0.320(CN01)`，而目前市面上还未流出该版本的 rom 包（20240315 更新：已经向设备推送了 502 新系统的更新，但是据社区反应，续航有所下将，秉持着出厂系统就是最好的系统的原则，还是先把本系统完整提取后以备不时之需，顺便进行 root），没法从中提取出 boot.img 用于 magisk 修补，故采用以下方式进行 boot 的提取
+这次换成一加 Ace 3 定制机，出厂系统是 `PJE110_14.0.0.320(CN01)`
 
--   （失败）没法直接提取其中的 boot.img，尝试直接在手机内提取 boot
-    1.   电脑连接手机，打开 usb 调试，使用 `adb shell` 进入手机系统
-    2.   进入 boot 存放的目录：`cd /dev/block/by-name`（Android 14 是这样，不同的手机可能有不同路径）
-    3.   可以看到 `boot_a`、`boot_b`、`init_boot_a`、`init_boot_b` 字样，即系统采用的是 A/B 分区，有两个内核，共享数据和设置，目的是在使用 a 时 b 在后台更新，下次重启直接使用 b 来重启以完成系统的升级，
-    4.   使用 `ls -l boot_a` 可以看到 *lrwxrwxrwx 1 root root 16 1970-01-02 09:59 boot_a -> /dev/block/sde13*，即动态链接到了 `/dev/block/sde13`，继续查看之：`ls -l /dev/block/sde13`，得到权限为 *brw-------*，无 root 无法提取：`dd if=/dev/block/sde13 of=/sdcard/Download/boot_a.img`，返回 *dd: /dev/block/sde13: Permission denied*，无解
--   （推荐）使用 TWRP 恢复模式提取 boot
-    1.   需要有专门适配的 twrp，这里有幸找到了第三方制作的 [twrp for oneplus ace 3](https://t.me/colorospro/215)，下载完成后解压，拿到 `TWRP-14-Aston-Color597-V1.2.img` 文件
-    2.   **注意：刷入非官方的恢复模式引导镜像（将无法恢复），以及进行 root 都将导致系统无法正常接收官方系统更新**；
-    3.   手机连接电脑后，使用 `.\adb.exe reboot bootloader` 进入 fastboot 模式，输入：`.\fastboot.exe flash recovery ./TWRP-14-Aston-Color597-V1.2.img` 将 twrp 刷入 recovery 模式**（必须使用官方原厂数据线才能识别到 fastboot 模式）**
-    4.   在 fastboot 模式下，按音量下键切换到 recovery 模式，按 power 键确认进入 twrp（如果手机有解锁密码就输入解锁密码，当然也建议在刷机前关闭解锁密码）；然后 "**备份 - 选择 boot 和 init boot - 存储位置选择内置存储 - 滑动滑块确认备份**"，回到主界面点击重启到系统；如果在使用 twrp 过程中遇到问题（例如无法滑动、点击等），可以在电脑上通过 `adb reboot recovery` 来重新进入 recovery 模式
-    5.   使用电脑从手机存储中以下位置：`TWRP\BACKUPS\serialno\xxx-xxx-xxx` （一般位于 `\storage\emulated\` 下, 如果在手机系统中找不到，则通过 `adb pull /storage/emulated/0/TWRP/BACKUPS/serialno/xxx-xxx-xxx` 来下载） 找到 `boot.emmc.win` 和 `init_boot.emmc.win` 文件传输到电脑上存档备份，看到后缀不是 img，不必担心，这是用于恢复的，如果后续出现开不了机，进 twrp 将这两个文件恢复即可**（如果不确定手机会不会变砖，且可能会要用到 twrp 来恢复，则在刷机前需要先将手机的解锁密码关闭）**
-    6.   继续进入 recovery 模式（保持电脑连接手机），此时在 `adb.exe shell` 可以发现成功进入了命令行，而且是 root 权限，此时可以手动提取 boot 和 init boot 了
-         1.   按照上文 dd 提取流程，进入 boot 目录：`cd /dev/block/by-name`，找到 boot_a 指向文件，将其提取保存：`dd if=/dev/block/sde13 of=/sdcard/Download/boot_a.img`；
-         2.   顺便还要保存一份 init_boot_a 文件，这个才是后续要刷入的真正的 boot 文件：`ls -l init_boot_a` 返回 *lrwxrwxrwx 1 root root 16 1970-01-14 22:32 init_boot_a -> /dev/block/sde32*；将其提取出来：`dd if=/dev/block/sde32 of=/sdcard/Download/init_boot_a.img`
-         3.   提取完成后重启之，两个文件放在了手机目录：`Download` 下，备份之，之后使用 magisk 修补和 root 的流程就如前文所述；**特别需要注意的是**，在修补和刷入 boot 时，选择的文件是 `init_boot.img`（8 MB 大小） 而不再是 `boot.img`，指令如下：`.\fastboot.exe flash init_boot magisk_patched-26400_xxxxx.img`，如果出问题了，就找到刚才备份的 `init_boot.img`，刷回 init_boot 分区
+当时一加解锁比较开放，在 fastboot 下输入 `fastboot flashing unlock` 就能解锁，于是弄了一台来体验
+
+- **20240307**，还没放出对应版本的官方 ROM，市面上也没找到这个版本的包，没法从里面提取 boot
+- **20240315**，手机收到了 502 新系统的推送，不过据社区反映，续航有所下降。秉持着出厂系统就是最好的系统的原则，还是先把本系统完整提取后以备不时之需，顺便进行 root
+
+> [!NOTE]
+> 20251223 更新，出厂预装 ColorOS 16 的设备需要申请测试，不能再按上面那样直接解锁
+
+#### 直接提取失败
+
+电脑连接手机，打开 USB 调试，执行 `adb shell` 进入手机系统
+
+这台 Android 14 的分区在 `/dev/block/by-name`，先进去看看
+
+```sh
+cd /dev/block/by-name
+ls -l boot_a
+```
+
+```text
+lrwxrwxrwx 1 root root 16 1970-01-02 09:59 boot_a -> /dev/block/sde13
+```
+
+同目录下还有 `boot_b`、`init_boot_a`、`init_boot_b`。这台用的是 A/B 分区，两套系统共享用户数据和设置。使用 A 时，可以在后台更新 B，下次重启再切到 B
+
+继续查 `boot_a` 指向的块设备
+
+```sh
+ls -l /dev/block/sde13
+```
+
+权限是 `brw-------`，当时还没有 root，试了下直接读
+
+```sh
+dd if=/dev/block/sde13 of=/sdcard/Download/boot_a.img
+```
+
+```text
+dd: /dev/block/sde13: Permission denied
+```
+
+无解，换 TWRP
+
+#### 用 TWRP 备份
+
+当时找到了第三方制作的 [TWRP for OnePlus Ace 3](https://t.me/colorospro/215)，解压后拿到 `TWRP-14-Aston-Color597-V1.2.img`
+
+> [!WARNING]
+> 这是当时 Ace 3 的镜像。刷入非官方 recovery 或 root 可能影响 OTA，先确认原厂 recovery 能不能恢复，以及 TWRP 能不能解密内置存储
+
+**刷入 recovery**
+
+手机连接电脑，进入 fastboot。当时我这台换成原厂数据线才能识别
+
+```powershell
+.\adb.exe reboot bootloader
+```
+
+确认识别到设备、镜像和分区都对应，再刷写
+
+```powershell
+.\fastboot.exe flash recovery ./TWRP-14-Aston-Color597-V1.2.img
+```
+
+**备份 boot 和 init_boot**
+
+1. 在 fastboot 下按音量下键切换到 recovery，按电源键确认进入 TWRP
+2. 如果提示解密，输入手机的解锁密码。当时也考虑过在刷机前先关闭锁屏密码，免得需要恢复时读不到备份
+3. `备份 - 选择 boot 和 init boot - 存储位置选择内置存储 - 滑动滑块确认备份`
+4. 回到主界面，重启到系统
+
+遇到 TWRP 里无法滑动、点击的情况，电脑还能连上 adb 的话，可以试试 `adb reboot recovery`
+
+**把备份拷到电脑**
+
+在手机的 `TWRP\BACKUPS\serialno\xxx-xxx-xxx` 下找这两个文件
+
+- `boot.emmc.win`
+- `init_boot.emmc.win`
+
+后缀不是 img 不用担心，这份是给 TWRP 恢复用的。电脑上看不到目录的话，可以用 adb 拉取，记得把 `serialno` 和 `xxx-xxx-xxx` 换成实际目录名
+
+```sh
+adb pull /storage/emulated/0/TWRP/BACKUPS/serialno/xxx-xxx-xxx
+```
+
+#### 提取并修补 init_boot
+
+保持电脑连接手机，再次进入 TWRP。现在用 `.\adb.exe shell` 进去已经有 root 权限了
+
+```sh
+cd /dev/block/by-name
+ls -l boot_a
+ls -l init_boot_a
+```
+
+当时 `boot_a` 还是指向 `/dev/block/sde13`，`init_boot_a` 的输出如下
+
+```text
+lrwxrwxrwx 1 root root 16 1970-01-14 22:32 init_boot_a -> /dev/block/sde32
+```
+
+> [!IMPORTANT]
+> 下面的 `_a`、`sde13` 和 `sde32` 都是这台机器当时的值。先核对当前槽位和分区指向，别照搬块设备路径
+
+```sh
+dd if=/dev/block/sde13 of=/sdcard/Download/boot_a.img
+dd if=/dev/block/sde32 of=/sdcard/Download/init_boot_a.img
+```
+
+重启后，在手机的 `Download` 目录下找到两个镜像，先备份到电脑
+
+**这台要修补的是 8 MB 的 `init_boot_a.img`**。按前面的 [Magisk 修补镜像](#修补镜像) 操作，选刚提取的 init_boot，刷入时分区也要换成 `init_boot`
+
+```powershell
+.\fastboot.exe flash init_boot magisk_patched-26400_xxxxx.img
+```
+
+如果出问题，找回刚才备份的原厂 init_boot 镜像，刷回对应的 `init_boot` 分区
 
 ### backup
 
-刷机 / root 前建议备份的关键分区：
+刷机 / root 前建议备份的关键分区。不同机型的分区名和用途会有差异
 
 | 分区                            | 作用                    | 重要性        |
 | ------------------------------- | ----------------------- | ------------- |
 | boot_a/b                        | 内核、ramdisk           | root 必需等   |
-| dtbo_a/b                        | 设备树覆盖d             | 启动相关需    |
-| vbmeta_a/b                      | 验证启动签名            | 禁用 AVB 用设 |
+| dtbo_a/b                        | 设备树覆盖             | 启动相关    |
+| vbmeta_a/b                      | 验证启动签名            | 启动验证 |
 | persist                         | 传感器校准、WLAN/BT MAC | 丢了很麻烦    |
 | devinfo                         | 解锁状态等设备信息      |               |
 | modem_a/b                       | 基带/信号               |               |
 | bluetooth                       | 蓝牙固件                |               |
-| efs / fsg / modemst1 / modemst2 | IMEI、基带配置o         |               |
+| efs / fsg / modemst1 / modemst2 | IMEI、基带配置         |               |
 | fsc                             | 基带相关                |               |
 
-在 twrp 下（或 root 下）可以通过以下方式备份：
+#### 从 TWRP 拉取备份
+
+原来的命令是在电脑的 Bash 里跑的，前提是手机端的 `adb shell` 有权限读取块设备，且 `/tmp/backup` 可用。普通系统里即使装了 Magisk，adb shell 也不一定有 root 权限
+
+先对照手机实际存在的分区调整列表，再逐个备份
 
 ```bash
+adb shell mkdir -p /tmp/backup
+for part in boot_a boot_b init_boot_a init_boot_b dtbo_a dtbo_b vbmeta_a vbmeta_b \
+    persist modemst1 modemst2 fsg fsc devinfo; do
+    adb shell dd if=/dev/block/by-name/$part of=/tmp/backup/${part}.img bs=4M
+done
+adb pull /tmp/backup/ .
+```
 
-$ adb shell mkdir -p /tmp/backup; for part in boot_a boot_b init_boot_a init_boot_b dtbo_a dtbo_b vbmeta_a vbmeta_b persist modemst1 modemst2 fsg fsc devinfo; do
-	adb shell dd if=/dev/block/by-name/$part of=/tmp/backup/${part}.img bs=4M
-done; adb pull /tmp/backup/ .; adb shell rm -rf /tmp/backup
+确认电脑上的备份完整，再单独清理手机上的临时目录。只在 `/tmp/backup` 里全是这次的备份时执行
+
+```sh
+adb shell rm -rf /tmp/backup
 ```
 
 ### restore official recovery
 
-通过下载官方更新包，提取其中的 recovery.img 文件，然后通过 fastboot 刷入
+下载对应版本的官方更新包，解压出 `payload.bin`。用 [payload-dumper-go](https://github.com/ssut/payload-dumper-go/releases) 提取 recovery
 
-1. 下载官方更新包，解压出来有一个 `payload.bin` 文件
-2. 提取其中的 recovery.img 文件，需要用到 [payload-dumper-go](https://github.com/ssut/payload-dumper-go/releases) 工具：`.\payload-dumper-go.exe -p recovery -o .\img .\payload.bin`
-3. 通过 fastboot 刷入：`.\fastboot.exe flash recovery .\recovery.img`
+```powershell
+.\payload-dumper-go.exe -p recovery -o .\img .\payload.bin
+```
+
+这条命令输出到 `.\img`。下面的命令假设已经把 `recovery.img` 复制到当前目录，确认机型有独立的 recovery 分区后刷入
+
+```powershell
+.\fastboot.exe flash recovery .\recovery.img
+```
 
 ### build twrp
 
-get twrp src here：[TeamWin/android_bootable_recovery](https://github.com/TeamWin/android_bootable_recovery.git)，build doc：[How to compile TWRP touch recovery](https://xdaforums.com/t/dev-how-to-compile-twrp-touch-recovery.1943625/)
+- 源码：[TeamWin/android_bootable_recovery](https://github.com/TeamWin/android_bootable_recovery.git)
+- 编译：[How to compile TWRP touch recovery](https://xdaforums.com/t/dev-how-to-compile-twrp-touch-recovery.1943625/)
 
 ## refer
 
@@ -223,4 +490,4 @@ get twrp src here：[TeamWin/android_bootable_recovery](https://github.com/TeamW
 7.   [Extract Boot.img Directly from Device Without Downloading Firmware](https://droidwin.com/extract-boot-img-directly-from-device-without-downloading-firmware/)
 8.   sony twrp，[TWRP for Sony Xperia X Compact](https://twrp.me/sony/sonyxperiaxcompact.html)
 9.   [手机硬核折腾指南：没刷机包也能获取 Root 权限？](https://www.bilibili.com/video/av1351763175)
-10.   [payload-dumper-go 提取 boot（payload 提取 boot.img）](https://magiskcn.com/payload-dumper-go-boot)
+10.   [payload-dumper-go 提取 boot (payload 提取 boot.img) ](https://magiskcn.com/payload-dumper-go-boot)
